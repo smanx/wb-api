@@ -2,7 +2,7 @@ process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', 
 process.on('uncaughtException', (err) => console.error('[uncaughtException]', err));
 
 const express = require('express');
-const config = require('../config.json');
+const config = process.env.CONFIG_JSON ? JSON.parse(process.env.CONFIG_JSON) : require('../config.json');
 const { refreshAccessToken, getModels, chatCompletion, decodeJwtPayload, cookieLogin, getUsage } = require('./wb-api');
 
 const app = express();
