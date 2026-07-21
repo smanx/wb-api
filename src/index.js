@@ -27,6 +27,8 @@ function basicAuth(req, res, next) {
 // Per-account state
 const accounts = config.accounts.map((acct, i) => ({
   index: i,
+  type: acct.accessToken ? 'token' : 'cookie',
+  enabled: acct.enabled === true,
   status: 'pending',
   error: null,
   userInfo: null,
@@ -39,11 +41,28 @@ const accounts = config.accounts.map((acct, i) => ({
 
 let roundRobinIndex = 0;
 let cachedModels = null;
+let cachedModelsAccount = null;
+
+function setAccountHeaders(res, acct) {
+  if (!acct) return;
+  res.setHeader('X-Account-Index', String(acct.index));
+  if (acct.userInfo?.preferred_username) {
+    res.setHeader('X-Account-User', acct.userInfo.preferred_username);
+  }
+}
+
+function isQuotaExhausted(acct) {
+  if (!acct.usage) return false;
+  const plan = acct.usage.Accounts?.[0];
+  if (!plan || !plan.PackageName) return true;
+  if (plan.CapacityRemain != null && plan.CapacityRemain <= 0) return true;
+  return false;
+}
 
 function getRoundRobinAccount() {
-  let active = accounts.filter(a => a.status === 'active');
+  let active = accounts.filter(a => a.enabled && a.status === 'active' && !isQuotaExhausted(a));
   if (active.length === 0) {
-    const pending = accounts.find(a => a.status === 'pending');
+    const pending = accounts.find(a => a.enabled && a.status === 'pending');
     if (pending) throw new PendingLogin(pending.index);
     throw new Error('No active accounts');
   }
@@ -143,24 +162,26 @@ async function rotateToken(idx) {
 async function ensureModels() {
   if (cachedModels) return cachedModels;
   for (const acct of accounts) {
-    if (acct.status !== 'active') continue;
+    if (!acct.enabled || acct.status !== 'active' || isQuotaExhausted(acct)) continue;
     try {
       console.log('[models] fetching via account #' + acct.index);
       const data = await getModels(acct.accessToken, acct.userInfo.sub);
       cachedModels = data.models;
+      cachedModelsAccount = acct;
       console.log('[models] loaded', data.models.length, 'models');
       return cachedModels;
     } catch (err) { /* try next */ }
   }
   // login pending accounts and retry
   for (const acct of accounts) {
-    if (acct.status !== 'pending') continue;
+    if (!acct.enabled || acct.status !== 'pending') continue;
     await loginAccount(acct.index);
-    if (acct.status === 'active') {
+    if (acct.status === 'active' && !isQuotaExhausted(acct)) {
       try {
         console.log('[models] fetching via account #' + acct.index);
         const data = await getModels(acct.accessToken, acct.userInfo.sub);
         cachedModels = data.models;
+        cachedModelsAccount = acct;
         console.log('[models] loaded', data.models.length, 'models');
         return cachedModels;
       } catch (err) { /* try next */ }
@@ -177,6 +198,8 @@ function accountToJSON(a) {
   const plan = a.usage?.Accounts?.[0];
   return {
     index: a.index,
+    type: a.type,
+    enabled: a.enabled,
     status: a.status,
     error: a.error,
     userInfo: a.userInfo ? {
@@ -198,7 +221,7 @@ function accountToJSON(a) {
 
 app.get('/api/accounts', basicAuth, async (req, res) => {
   for (const acct of accounts) {
-    if (acct.status === 'pending') {
+    if (acct.enabled && acct.status === 'pending') {
       await loginAccount(acct.index);
     }
   }
@@ -207,7 +230,7 @@ app.get('/api/accounts', basicAuth, async (req, res) => {
 
 app.post('/api/accounts/refresh', basicAuth, async (req, res) => {
   cachedModels = null;
-  await Promise.all(accounts.map((_, i) => loginAccount(i)));
+  await Promise.all(accounts.map((acct, i) => acct.enabled ? loginAccount(i) : Promise.resolve()));
   res.json(accounts.map(accountToJSON));
 });
 
@@ -221,11 +244,33 @@ app.post('/api/accounts/:index/refresh', basicAuth, async (req, res) => {
   res.json(accountToJSON(accounts[idx]));
 });
 
+app.post('/api/accounts/:index/check', basicAuth, async (req, res) => {
+  const idx = parseInt(req.params.index);
+  if (isNaN(idx) || idx < 0 || idx >= accounts.length) {
+    return res.status(400).json({ error: 'Invalid account index' });
+  }
+  const acct = accounts[idx];
+  if (acct.status === 'pending') {
+    await loginAccount(idx);
+  }
+  if (acct.status !== 'active' || !acct.accessToken) {
+    return res.json({ ok: false, error: acct.error || 'Account not active' });
+  }
+  // Validate account by fetching models with its own token
+  try {
+    const data = await getModels(acct.accessToken, acct.userInfo.sub);
+    res.json({ ok: true, models: data.models.length });
+  } catch (err) {
+    res.json({ ok: false, error: err.message });
+  }
+});
+
 // --- OpenAI-compatible ---
 
 app.get('/v1/models', async (req, res) => {
   try {
     const models = await ensureModels();
+    setAccountHeaders(res, cachedModelsAccount);
     const list = models.map(m => ({
       id: m.id,
       object: 'model',
@@ -240,7 +285,24 @@ app.get('/v1/models', async (req, res) => {
 });
 
 app.post('/v1/chat/completions', async (req, res) => {
-  try {
+  const stream = req.body.stream !== false;
+  const models = await ensureModels();
+  const modelConfig = models.find(m => m.id === req.body.model);
+  if (!modelConfig) {
+    return res.status(400).json({ error: { message: `Model '${req.body.model}' not found` } });
+  }
+  const wbBody = {
+    model: req.body.model,
+    messages: req.body.messages,
+    stream: true,
+  };
+  if (req.body.max_tokens) wbBody.max_tokens = req.body.max_tokens;
+  if (req.body.temperature !== undefined) wbBody.temperature = req.body.temperature;
+
+  let lastErr = null;
+  let usedAcct = null;
+
+  for (let attempt = 0; attempt < accounts.length; attempt++) {
     let acct;
     try {
       acct = getRoundRobinAccount();
@@ -248,88 +310,102 @@ app.post('/v1/chat/completions', async (req, res) => {
       if (e instanceof PendingLogin) {
         await loginAccount(e.idx);
         acct = accounts[e.idx];
-        if (acct.status !== 'active') throw new Error('Account login failed');
+        if (acct.status !== 'active') continue;
       } else {
         throw e;
       }
     }
-    const models = await ensureModels();
-    const modelConfig = models.find(m => m.id === req.body.model);
-    if (!modelConfig) {
-      return res.status(400).json({ error: { message: `Model '${req.body.model}' not found` } });
-    }
-    const wbBody = {
-      model: req.body.model,
-      messages: req.body.messages,
-      stream: true,
-    };
-    if (req.body.max_tokens) wbBody.max_tokens = req.body.max_tokens;
-    if (req.body.temperature !== undefined) wbBody.temperature = req.body.temperature;
 
-    if (req.body.stream !== false) {
+    try {
+      if (stream) {
+        let started = false;
+        await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
+          if (!started) {
+            setAccountHeaders(res, acct);
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Connection', 'keep-alive');
+            res.flushHeaders();
+            usedAcct = acct;
+            started = true;
+          }
+          const openaiChunk = {
+            id: chunk.id,
+            object: 'chat.completion.chunk',
+            created: chunk.created,
+            model: chunk.model,
+            choices: chunk.choices.map(c => ({
+              index: c.index,
+              delta: c.delta,
+              finish_reason: c.finish_reason || null,
+            })),
+          };
+          res.write(`data: ${JSON.stringify(openaiChunk)}\n\n`);
+        });
+        if (started) {
+          res.write('data: [DONE]\n\n');
+          res.end();
+        } else {
+          // No SSE data at all — fallback to error
+          throw new Error('Empty response');
+        }
+      } else {
+        let fullContent = '';
+        let resultId = '';
+        let resultModel = '';
+        let resultCreated = 0;
+        let usage = null;
+
+        await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
+          if (chunk.id) resultId = chunk.id;
+          if (chunk.model) resultModel = chunk.model;
+          if (chunk.created) resultCreated = chunk.created;
+          if (chunk.usage) usage = chunk.usage;
+          for (const choice of chunk.choices || []) {
+            if (choice.delta?.content) fullContent += choice.delta.content;
+          }
+        });
+
+        usedAcct = acct;
+        res.json({
+          id: resultId,
+          object: 'chat.completion',
+          created: resultCreated,
+          model: resultModel,
+          choices: [{
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: fullContent,
+            },
+            finish_reason: 'stop',
+          }],
+          usage: usage,
+        });
+      }
+      return; // success
+    } catch (err) {
+      lastErr = err;
+      acct.status = 'error';
+      acct.error = err.message;
+      if (stream && res.headersSent) break; // can't retry after headers sent
+      console.error(`[account #${acct.index}] error, trying next:`, err.message);
+    }
+  }
+
+  // All attempts exhausted
+  if (stream) {
+    if (!res.headersSent) {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders();
-
-      await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
-        const openaiChunk = {
-          id: chunk.id,
-          object: 'chat.completion.chunk',
-          created: chunk.created,
-          model: chunk.model,
-          choices: chunk.choices.map(c => ({
-            index: c.index,
-            delta: c.delta,
-            finish_reason: c.finish_reason || null,
-          })),
-        };
-        res.write(`data: ${JSON.stringify(openaiChunk)}\n\n`);
-      });
-      res.write('data: [DONE]\n\n');
-      res.end();
-    } else {
-      let fullContent = '';
-      let resultId = '';
-      let resultModel = '';
-      let resultCreated = 0;
-      let usage = null;
-
-      await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
-        if (chunk.id) resultId = chunk.id;
-        if (chunk.model) resultModel = chunk.model;
-        if (chunk.created) resultCreated = chunk.created;
-        if (chunk.usage) usage = chunk.usage;
-        for (const choice of chunk.choices || []) {
-          if (choice.delta?.content) fullContent += choice.delta.content;
-        }
-      });
-
-      res.json({
-        id: resultId,
-        object: 'chat.completion',
-        created: resultCreated,
-        model: resultModel,
-        choices: [{
-          index: 0,
-          message: {
-            role: 'assistant',
-            content: fullContent,
-          },
-          finish_reason: 'stop',
-        }],
-        usage: usage,
-      });
     }
-  } catch (err) {
-    console.error('[chat] error:', err.message);
-    if (req.body?.stream !== false) {
-      res.write(`data: ${JSON.stringify({ error: { message: err.message } })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      res.end();
-    } else {
-      res.status(500).json({ error: { message: err.message } });
-    }
+    res.write(`data: ${JSON.stringify({ error: { message: lastErr ? lastErr.message : 'All accounts unavailable' } })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  } else {
+    res.status(500).json({ error: { message: lastErr ? lastErr.message : 'All accounts unavailable' } });
   }
 });
 
@@ -385,15 +461,18 @@ th { background: #fafafa; font-weight: 600; color: #666; white-space: nowrap; }
 <table>
 <thead><tr>
   <th>#</th>
+  <th>Type</th>
   <th>Status</th>
+  <th>Enabled</th>
   <th>Username</th>
   <th>Email</th>
   <th>Plan</th>
   <th>Usage</th>
   <th>Cycle</th>
+  <th>Models</th>
   <th>Action</th>
 </tr></thead>
-<tbody id="tbody"><tr><td class="empty" colspan="8">Loading...</td></tr></tbody>
+<tbody id="tbody"><tr><td class="empty" colspan="11">Loading...</td></tr></tbody>
 </table>
 <script>
 async function fetchAccounts() {
@@ -415,6 +494,21 @@ async function refreshAll() {
   btn.disabled = false;
   btn.textContent = 'Refresh All';
 }
+async function checkAccount(idx) {
+  const span = document.getElementById('models-' + idx);
+  span.innerHTML = '<span class="spin">\\u27f3</span>';
+  try {
+    const r = await fetch('/api/accounts/' + idx + '/check', { method: 'POST' });
+    const data = await r.json();
+    if (data.ok) {
+      span.innerHTML = '<span style="color:#52c41a">ok</span>';
+    } else {
+      span.innerHTML = '<span style="color:#ff4d4f" title="' + (data.error || '').replace(/"/g,'&quot;') + '">fail</span>';
+    }
+  } catch (e) {
+    span.innerHTML = '<span style="color:#ff4d4f">fail</span>';
+  }
+}
 function usageBar(used, total) {
   const pct = total > 0 ? Math.min(used / total * 100, 100) : 0;
   let cls = '';
@@ -426,7 +520,7 @@ async function render() {
   const list = await fetchAccounts();
   const tbody = document.getElementById('tbody');
   if (list.length === 0) {
-    tbody.innerHTML = '<tr><td class="empty" colspan="8">No accounts configured</td></tr>';
+    tbody.innerHTML = '<tr><td class="empty" colspan="11">No accounts configured</td></tr>';
     return;
   }
   tbody.innerHTML = list.map(a => {
@@ -437,15 +531,18 @@ async function render() {
     const planName = p.name ? p.name.replace(/^CodeBuddy /, '') : '-';
     const bar = p.capacityTotal ? usageBar(p.capacityUsed, p.capacityTotal) : '-';
     const cycle = p.cycleStart ? p.cycleStart.split(' ')[0] + ' ~ ' + p.cycleEnd.split(' ')[0] : '-';
-    const err = a.error ? '<div class="error-msg" title="' + a.error.replace(/"/g,'&quot;') + '">' + a.error + '</div>' : '-';
     return '<tr><td>' + a.index + '</td>'
-      + '<td class="' + sc + '"><span class="status"><span class="status-dot"></span>' + st + '</span></td>'
+      + '<td>' + a.type + '</td>'
+      + '<td class="' + sc + '"><span class="status"><span class="status-dot"></span>' + st + '</span>' + (a.error ? '<div class="error-msg" title="' + a.error.replace(/"/g,'&quot;') + '">' + a.error.replace(/"/g,'&quot;') + '</div>' : '') + '</td>'
+      + '<td>' + (a.enabled ? '<span style="color:#52c41a">on</span>' : '<span style="color:#999">off</span>') + '</td>'
       + '<td>' + (u.preferred_username || '-') + '</td>'
       + '<td>' + (u.email || '-') + '</td>'
       + '<td style="max-width:200px;white-space:normal">' + planName + '</td>'
       + '<td>' + bar + '</td>'
       + '<td style="font-size:12px;white-space:nowrap">' + cycle + '</td>'
-      + '<td><button class="btn btn-success btn-sm" data-idx="' + a.index + '" onclick="refreshAccount(' + a.index + ')">Refresh</button></td></tr>';
+      + '<td><span id="models-' + a.index + '">-</span></td>'
+      + '<td><button class="btn btn-success btn-sm" data-idx="' + a.index + '" onclick="refreshAccount(' + a.index + ')">Refresh</button>'
+      + ' <button class="btn btn-primary btn-sm" onclick="checkAccount(' + a.index + ')">Check</button></td></tr>';
   }).join('');
 }
 render();

@@ -150,6 +150,14 @@ function chatCompletion(accessToken, userId, body, onChunk) {
       agent: tlsAgent,
     };
     const req = https.request(options, (res) => {
+      if (res.statusCode !== 200) {
+        let errBody = '';
+        res.on('data', (chunk) => { errBody += chunk.toString('utf-8'); });
+        res.on('end', () => {
+          reject(new Error(`Chat API error (status ${res.statusCode}): ${errBody.slice(0, 500)}`));
+        });
+        return;
+      }
       let buffer = '';
       res.on('data', (chunk) => {
         buffer += chunk.toString('utf-8');
@@ -162,6 +170,10 @@ function chatCompletion(accessToken, userId, body, onChunk) {
             if (payload === '[DONE]') continue;
             try {
               const parsed = JSON.parse(payload);
+              if (parsed.error) {
+                reject(new Error(parsed.error.message || JSON.stringify(parsed.error)));
+                return;
+              }
               onChunk(parsed);
             } catch { }
           }
@@ -174,7 +186,12 @@ function chatCompletion(accessToken, userId, body, onChunk) {
             const payload = trimmed.slice(6);
             if (payload !== '[DONE]') {
               try {
-                onChunk(JSON.parse(payload));
+                const parsed = JSON.parse(payload);
+                if (parsed.error) {
+                  reject(new Error(parsed.error.message || JSON.stringify(parsed.error)));
+                  return;
+                }
+                onChunk(parsed);
               } catch { }
             }
           }
@@ -213,8 +230,13 @@ async function cookieLogin(cookie, deviceToken) {
     'Content-Length': '0',
   };
   const res = await request('POST', `/console/login/enterprise?state=${state}`, headers, null);
-  const data = JSON.parse(res.body);
-  if (data.code !== 0) throw new Error(`Cookie login failed: ${data.msg}`);
+  let data;
+  try {
+    data = JSON.parse(res.body);
+  } catch {
+    throw new Error(`Cookie login failed (status ${res.status}): response is not JSON, body preview: ${res.body.slice(0, 200)}`);
+  }
+  if (data.code !== 0) throw new Error(`Cookie login failed (status ${res.status}): ${data.msg}`);
   return data.data;
 }
 
