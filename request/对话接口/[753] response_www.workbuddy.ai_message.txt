@@ -1,0 +1,67 @@
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Transfer-Encoding: chunked
+Connection: keep-alive
+Set-Cookie: session=; Path=/v2; Max-Age=0; Expires=Thu, 01-Jan-70 00:00:00 GMT; HttpOnly
+Cache-Control: no-cache
+Traceid: 112e9a6281f176ec867f422dde057bb3
+X-Request-Id: 112e9a6281f176ec867f422dde057bb3
+X-User-Id: ffcec37b-9774-4eec-b8e7-e7cf4a117cf1
+Date: Tue, 21 Jul 2026 17:34:52 GMT
+Server: APISIX/3.12.0
+
+: heartbeat
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":"The user said","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" \"你好\" (Hello) again. The previous AskUserQuestion seems to have not gotten a response yet - the user just sent another \"你好\".\n\nLooking at the situation:\n- The bootstrap is the","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" unfinished task\n- I asked three questions but the user just said \"你好\" again without answering\n- The user is being","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" brief\n\nI should not be robotic. Let me take a different approach - since the user just said hello and is being brief, maybe I should:\n1. Acknowledge the greeting warmly","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":"\n2. Move forward with a sensible default for the bootstrap, or ask simpler/more direct questions\n\nActually, looking at the AskUserQuestion result, it seems the user just responded with \"你好\" without picking any","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" options. That's odd. Let me check if they declined or if they want to start over.\n\nI think the most natural thing to do is to acknowledge the greeting and just start the bootstrap with","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" sensible defaults. The user might be in a hurry or just want to get this done.\n\nLet me take a more direct approach. I'll propose a default identity and ask the user to confirm or adjust. This is","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" more efficient than asking three separate questions.\n\nWait, actually the user's \"你好\" might be them not engaging with the question. Let me just be more casual and propose","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" something concrete.\n\nLet me think about this differently. The user said \"请继续完成未完成的任务\" - they want to continue. The \"unfinished task\" is the bootstrap. The most efficient way to","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" finish it is to:\n\n1. Propose a complete identity setup based on the SOUL.md template (which already has good content)\n2. Get the user's quick","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" confirmation on key points\n3. Update the files and delete BOOTSTRAP.md\n\nSince the user is being brief, let me just do it. I'll propose:\n- Name: 小诺 (Xiao N","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":"uo) - simple, friendly, fits Chinese\n- User: ask for their preference but offer a default\n- Vibe: from SOUL.md -","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" concise, warm, with opinions\n\nActually, I should just ask the user to tell me what they want directly, since they're being brief. Let me try a more","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" conversational approach.\n\nOr I could just make a proposal and ask if it's OK. Let me do that - it's more decisive and respects their","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" brevity.\n\nLet me propose defaults:\n- My name: 小诺\n- Your call: 老 Z (since the username is cc, could call","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" them 老Z or just cc)\n- Vibe: 简洁靠谱 (concise and reliable) with a bit of personality\n\nActually, since the user's username","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" is \"cc\" (visible from the path C:\\Users\\cc), I can use that. Let me just ask directly and briefly.\n\nLet me try a more","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":" efficient approach - just ask in plain text what they want, no fancy options. The user seems to prefer brevity.","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"嗨！之前那个问题没选","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"——那我就直白问了：\n\n1. **给我起个名字**：你想叫我啥？或者让我自己","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"挑一个（我比较想叫\"小诺\"或者直接叫\"诺\"）\n2. **怎么称呼你**：从路径看你系统","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"名是 `cc`，我叫你 CC 可以吗？还是你愿意告诉我别的\n3. **气质**：照 SOUL.md 那套——","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"简洁、靠谱、有自己的判断、偶尔有点幽默\n\n告诉我你想要的，或者默认就用：**我叫小诺，你叫CC","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"，气质走简洁靠谱+小幽默**。拍个板我就把三个文件更新掉，BOOTSTRAP.md 一删就齐活","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"。","reasoning_content":"","function_call":null,"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":""}],"usage":null}
+
+data: {"id":"166e05cbb1eb4cf0897c760426b17766","model":"fast-model","object":"chat.completion.chunk","created":1784655291,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":"","function_call":{"name":"","arguments":""},"refusal":"","tool_calls":[],"extra_fields":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":44486,"completion_tokens":731,"total_tokens":45217,"completion_tokens_details":{"accepted_prediction_tokens":0,"audio_tokens":0,"reasoning_tokens":0,"rejected_prediction_tokens":0,"cached_tokens":0},"prompt_tokens_details":{"accepted_prediction_tokens":0,"audio_tokens":0,"reasoning_tokens":0,"rejected_prediction_tokens":0,"cached_tokens":114},"prompt_cache_hit_tokens":114,"prompt_cache_miss_tokens":44372,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"prompt_cache_write_tokens":0,"completion_thinking_tokens":0,"credit":1.38,"cached_tokens":0}}
+
+data: [DONE]
+

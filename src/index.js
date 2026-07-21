@@ -1,0 +1,459 @@
+process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err));
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err));
+
+const express = require('express');
+const config = require('../config.json');
+const { refreshAccessToken, getModels, chatCompletion, decodeJwtPayload, cookieLogin, getUsage } = require('./wb-api');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const ADMIN_USER = process.env.ADMIN_USER || 'admin';
+const ADMIN_PASS = process.env.ADMIN_PASS || 'admin';
+
+function basicAuth(req, res, next) {
+  const header = req.headers['authorization'];
+  if (!header || !header.startsWith('Basic ')) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="admin"');
+    return res.status(401).send('Unauthorized');
+  }
+  const decoded = Buffer.from(header.slice(6), 'base64').toString('utf-8');
+  const [user, pass] = decoded.split(':');
+  if (user !== ADMIN_USER || pass !== ADMIN_PASS) {
+    return res.status(403).send('Forbidden');
+  }
+  next();
+}
+
+// Per-account state
+const accounts = config.accounts.map((acct, i) => ({
+  index: i,
+  status: 'pending',
+  error: null,
+  userInfo: null,
+  usage: null,
+  accessToken: null,
+  refreshToken: null,
+  refreshTimer: null,
+  expireTimer: null,
+}));
+
+let roundRobinIndex = 0;
+let cachedModels = null;
+
+function getRoundRobinAccount() {
+  let active = accounts.filter(a => a.status === 'active');
+  if (active.length === 0) {
+    const pending = accounts.find(a => a.status === 'pending');
+    if (pending) throw new PendingLogin(pending.index);
+    throw new Error('No active accounts');
+  }
+  const acct = active[roundRobinIndex % active.length];
+  roundRobinIndex++;
+  return acct;
+}
+
+class PendingLogin extends Error {
+  constructor(idx) { super(); this.idx = idx; }
+}
+
+async function loginAccount(idx) {
+  const acct = accounts[idx];
+  const raw = config.accounts[idx];
+  acct.status = 'pending';
+  try {
+    if (raw.accessToken) {
+      // Direct accessToken mode
+      console.log(`[account #${idx}] using direct accessToken`);
+      acct.accessToken = raw.accessToken;
+      acct.userInfo = decodeJwtPayload(raw.accessToken);
+      acct.status = 'active';
+      acct.error = null;
+      console.log(`[account #${idx}] active, user:`, acct.userInfo.preferred_username || acct.userInfo.sub);
+    } else {
+      // Cookie + deviceToken mode
+      console.log(`[account #${idx}] cookieLogin`);
+      const data = await cookieLogin(raw.cookie, raw.deviceToken);
+      acct.accessToken = data.accessToken;
+      acct.refreshToken = data.refreshToken;
+      acct.userInfo = decodeJwtPayload(data.accessToken);
+      acct.status = 'active';
+      acct.error = null;
+      console.log(`[account #${idx}] login success, user:`, acct.userInfo.preferred_username || acct.userInfo.sub);
+
+      // fetch usage
+      try {
+        const usageData = await getUsage(raw.cookie);
+        acct.usage = usageData;
+      } catch (e) {
+        console.error(`[account #${idx}] getUsage failed:`, e.message);
+      }
+
+      scheduleRefresh(idx, data.expiresIn, data.refreshExpiresIn);
+    }
+  } catch (err) {
+    acct.status = 'error';
+    acct.error = err.message;
+    console.error(`[account #${idx}] failed:`, err.message);
+  }
+}
+
+function scheduleRefresh(idx, expiresIn, refreshExpiresIn) {
+  const acct = accounts[idx];
+  clearTimeout(acct.refreshTimer);
+  clearTimeout(acct.expireTimer);
+
+  const MAX_TIMEOUT = 2147483647;
+  const expireMs = Math.min((expiresIn - 60) * 1000, MAX_TIMEOUT);
+  acct.expireTimer = setTimeout(() => {
+    acct.accessToken = null;
+    acct.refreshToken = null;
+    acct.status = 'pending';
+  }, expireMs);
+
+  // Rotate token every 7 days regardless of actual expiry
+  const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
+  const refreshMs = Math.min(SEVEN_DAYS, (refreshExpiresIn - 300) * 1000, MAX_TIMEOUT);
+  acct.refreshTimer = setTimeout(async () => {
+    await rotateToken(idx);
+  }, refreshMs);
+}
+
+async function rotateToken(idx) {
+  const acct = accounts[idx];
+  if (!acct.refreshToken) {
+    await loginAccount(idx);
+    return;
+  }
+  try {
+    console.log(`[account #${idx}] rotating token`);
+    const data = await refreshAccessToken(acct.refreshToken);
+    acct.accessToken = data.accessToken;
+    acct.refreshToken = data.refreshToken;
+    acct.userInfo = decodeJwtPayload(data.accessToken);
+    acct.status = 'active';
+    acct.error = null;
+    scheduleRefresh(idx, data.expiresIn, data.refreshExpiresIn);
+    console.log(`[account #${idx}] rotation success`);
+  } catch (err) {
+    console.error(`[account #${idx}] rotation failed:`, err.message, '- re-login');
+    await loginAccount(idx);
+  }
+}
+
+async function ensureModels() {
+  if (cachedModels) return cachedModels;
+  for (const acct of accounts) {
+    if (acct.status !== 'active') continue;
+    try {
+      console.log('[models] fetching via account #' + acct.index);
+      const data = await getModels(acct.accessToken, acct.userInfo.sub);
+      cachedModels = data.models;
+      console.log('[models] loaded', data.models.length, 'models');
+      return cachedModels;
+    } catch (err) { /* try next */ }
+  }
+  // login pending accounts and retry
+  for (const acct of accounts) {
+    if (acct.status !== 'pending') continue;
+    await loginAccount(acct.index);
+    if (acct.status === 'active') {
+      try {
+        console.log('[models] fetching via account #' + acct.index);
+        const data = await getModels(acct.accessToken, acct.userInfo.sub);
+        cachedModels = data.models;
+        console.log('[models] loaded', data.models.length, 'models');
+        return cachedModels;
+      } catch (err) { /* try next */ }
+    }
+  }
+  throw new Error('Failed to fetch models from any account');
+}
+
+app.use(express.json());
+
+// --- API ---
+
+function accountToJSON(a) {
+  const plan = a.usage?.Accounts?.[0];
+  return {
+    index: a.index,
+    status: a.status,
+    error: a.error,
+    userInfo: a.userInfo ? {
+      sub: a.userInfo.sub,
+      preferred_username: a.userInfo.preferred_username,
+      email: a.userInfo.email,
+      email_verified: a.userInfo.email_verified,
+    } : null,
+    plan: plan ? {
+      name: plan.PackageName,
+      capacityTotal: plan.CapacitySize,
+      capacityUsed: plan.CapacityUsed,
+      capacityRemain: plan.CapacityRemain,
+      cycleStart: plan.CycleStartTime,
+      cycleEnd: plan.CycleEndTime,
+    } : null,
+  };
+}
+
+app.get('/api/accounts', basicAuth, async (req, res) => {
+  for (const acct of accounts) {
+    if (acct.status === 'pending') {
+      await loginAccount(acct.index);
+    }
+  }
+  res.json(accounts.map(accountToJSON));
+});
+
+app.post('/api/accounts/refresh', basicAuth, async (req, res) => {
+  cachedModels = null;
+  await Promise.all(accounts.map((_, i) => loginAccount(i)));
+  res.json(accounts.map(accountToJSON));
+});
+
+app.post('/api/accounts/:index/refresh', basicAuth, async (req, res) => {
+  const idx = parseInt(req.params.index);
+  if (isNaN(idx) || idx < 0 || idx >= accounts.length) {
+    return res.status(400).json({ error: 'Invalid account index' });
+  }
+  cachedModels = null;
+  await loginAccount(idx);
+  res.json(accountToJSON(accounts[idx]));
+});
+
+// --- OpenAI-compatible ---
+
+app.get('/v1/models', async (req, res) => {
+  try {
+    const models = await ensureModels();
+    const list = models.map(m => ({
+      id: m.id,
+      object: 'model',
+      created: Math.floor(Date.now() / 1000),
+      owned_by: m.vendor || 'workbuddy',
+    }));
+    res.json({ object: 'list', data: list });
+  } catch (err) {
+    console.error('[models] error:', err.message);
+    res.status(500).json({ error: { message: err.message } });
+  }
+});
+
+app.post('/v1/chat/completions', async (req, res) => {
+  try {
+    let acct;
+    try {
+      acct = getRoundRobinAccount();
+    } catch (e) {
+      if (e instanceof PendingLogin) {
+        await loginAccount(e.idx);
+        acct = accounts[e.idx];
+        if (acct.status !== 'active') throw new Error('Account login failed');
+      } else {
+        throw e;
+      }
+    }
+    const models = await ensureModels();
+    const modelConfig = models.find(m => m.id === req.body.model);
+    if (!modelConfig) {
+      return res.status(400).json({ error: { message: `Model '${req.body.model}' not found` } });
+    }
+    const wbBody = {
+      model: req.body.model,
+      messages: req.body.messages,
+      stream: true,
+    };
+    if (req.body.max_tokens) wbBody.max_tokens = req.body.max_tokens;
+    if (req.body.temperature !== undefined) wbBody.temperature = req.body.temperature;
+
+    if (req.body.stream !== false) {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders();
+
+      await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
+        const openaiChunk = {
+          id: chunk.id,
+          object: 'chat.completion.chunk',
+          created: chunk.created,
+          model: chunk.model,
+          choices: chunk.choices.map(c => ({
+            index: c.index,
+            delta: c.delta,
+            finish_reason: c.finish_reason || null,
+          })),
+        };
+        res.write(`data: ${JSON.stringify(openaiChunk)}\n\n`);
+      });
+      res.write('data: [DONE]\n\n');
+      res.end();
+    } else {
+      let fullContent = '';
+      let resultId = '';
+      let resultModel = '';
+      let resultCreated = 0;
+      let usage = null;
+
+      await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
+        if (chunk.id) resultId = chunk.id;
+        if (chunk.model) resultModel = chunk.model;
+        if (chunk.created) resultCreated = chunk.created;
+        if (chunk.usage) usage = chunk.usage;
+        for (const choice of chunk.choices || []) {
+          if (choice.delta?.content) fullContent += choice.delta.content;
+        }
+      });
+
+      res.json({
+        id: resultId,
+        object: 'chat.completion',
+        created: resultCreated,
+        model: resultModel,
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: fullContent,
+          },
+          finish_reason: 'stop',
+        }],
+        usage: usage,
+      });
+    }
+  } catch (err) {
+    console.error('[chat] error:', err.message);
+    if (req.body?.stream !== false) {
+      res.write(`data: ${JSON.stringify({ error: { message: err.message } })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    } else {
+      res.status(500).json({ error: { message: err.message } });
+    }
+  }
+});
+
+// --- Public ---
+
+app.get('/', (req, res) => res.send('helloworld'));
+
+// --- Admin (protected by basic auth) ---
+
+app.get('/admin', basicAuth, (req, res) => {
+  res.send(`<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Account Manager</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f5f5; padding: 24px; color: #333; }
+h1 { font-size: 20px; margin-bottom: 16px; }
+.toolbar { margin-bottom: 16px; }
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border: none; border-radius: 6px; font-size: 14px; cursor: pointer; color: #fff; }
+.btn-primary { background: #1677ff; }
+.btn-primary:hover { background: #4096ff; }
+.btn-primary:disabled { background: #a0c4ff; cursor: not-allowed; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-success { background: #52c41a; }
+.btn-success:hover { background: #73d13d; }
+table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid #f0f0f0; font-size: 13px; }
+th { background: #fafafa; font-weight: 600; color: #666; white-space: nowrap; }
+.status { display: inline-flex; align-items: center; gap: 4px; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.status-active .status-dot { background: #52c41a; }
+.status-error .status-dot { background: #ff4d4f; }
+.status-pending .status-dot { background: #faad14; }
+.error-msg { color: #ff4d4f; font-size: 12px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-bar { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.usage-bar-track { flex: 1; height: 6px; background: #f0f0f0; border-radius: 3px; overflow: hidden; min-width: 80px; }
+.usage-bar-fill { height: 100%; background: #52c41a; border-radius: 3px; transition: width .3s; }
+.usage-bar-fill.high { background: #faad14; }
+.usage-bar-fill.full { background: #ff4d4f; }
+.empty { text-align: center; color: #999; padding: 40px; font-size: 14px; }
+.spin { display: inline-block; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<h1>Account Manager</h1>
+<div class="toolbar">
+  <button class="btn btn-primary" id="refreshAll" onclick="refreshAll()">Refresh All</button>
+</div>
+<table>
+<thead><tr>
+  <th>#</th>
+  <th>Status</th>
+  <th>Username</th>
+  <th>Email</th>
+  <th>Plan</th>
+  <th>Usage</th>
+  <th>Cycle</th>
+  <th>Action</th>
+</tr></thead>
+<tbody id="tbody"><tr><td class="empty" colspan="8">Loading...</td></tr></tbody>
+</table>
+<script>
+async function fetchAccounts() {
+  const r = await fetch('/api/accounts');
+  return r.json();
+}
+async function refreshAccount(idx) {
+  const btn = document.querySelector('button[data-idx="' + idx + '"]');
+  if (btn) { btn.disabled = true; btn.textContent = '...'; }
+  await fetch('/api/accounts/' + idx + '/refresh', { method: 'POST' });
+  await render();
+}
+async function refreshAll() {
+  const btn = document.getElementById('refreshAll');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin">\\u27f3</span> Refreshing...';
+  await fetch('/api/accounts/refresh', { method: 'POST' });
+  await render();
+  btn.disabled = false;
+  btn.textContent = 'Refresh All';
+}
+function usageBar(used, total) {
+  const pct = total > 0 ? Math.min(used / total * 100, 100) : 0;
+  let cls = '';
+  if (pct > 90) cls = 'full';
+  else if (pct > 70) cls = 'high';
+  return '<div class="usage-bar"><span>' + used + '</span><div class="usage-bar-track"><div class="usage-bar-fill ' + cls + '" style="width:' + pct.toFixed(0) + '%"></div></div><span>' + total + '</span></div>';
+}
+async function render() {
+  const list = await fetchAccounts();
+  const tbody = document.getElementById('tbody');
+  if (list.length === 0) {
+    tbody.innerHTML = '<tr><td class="empty" colspan="8">No accounts configured</td></tr>';
+    return;
+  }
+  tbody.innerHTML = list.map(a => {
+    const sc = 'status-' + a.status;
+    const st = { active: 'Active', pending: 'Pending', error: 'Error' }[a.status] || a.status;
+    const u = a.userInfo || {};
+    const p = a.plan || {};
+    const planName = p.name ? p.name.replace(/^CodeBuddy /, '') : '-';
+    const bar = p.capacityTotal ? usageBar(p.capacityUsed, p.capacityTotal) : '-';
+    const cycle = p.cycleStart ? p.cycleStart.split(' ')[0] + ' ~ ' + p.cycleEnd.split(' ')[0] : '-';
+    const err = a.error ? '<div class="error-msg" title="' + a.error.replace(/"/g,'&quot;') + '">' + a.error + '</div>' : '-';
+    return '<tr><td>' + a.index + '</td>'
+      + '<td class="' + sc + '"><span class="status"><span class="status-dot"></span>' + st + '</span></td>'
+      + '<td>' + (u.preferred_username || '-') + '</td>'
+      + '<td>' + (u.email || '-') + '</td>'
+      + '<td style="max-width:200px;white-space:normal">' + planName + '</td>'
+      + '<td>' + bar + '</td>'
+      + '<td style="font-size:12px;white-space:nowrap">' + cycle + '</td>'
+      + '<td><button class="btn btn-success btn-sm" data-idx="' + a.index + '" onclick="refreshAccount(' + a.index + ')">Refresh</button></td></tr>';
+  }).join('');
+}
+render();
+</script>
+</body>
+</html>`);
+});
+
+app.listen(PORT, () => {
+  console.log(`OpenAI-compatible proxy running on http://localhost:${PORT}`);
+});
