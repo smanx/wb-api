@@ -3,6 +3,7 @@ process.on('uncaughtException', (err) => console.error('[uncaughtException]', er
 
 const express = require('express');
 const config = process.env.CONFIG_JSON ? JSON.parse(process.env.CONFIG_JSON) : require('../config.json');
+const MODEL_PREFIX = config.modelPrefix || '';
 const { refreshAccessToken, getModels, chatCompletion, decodeJwtPayload, cookieLogin, getUsage } = require('./wb-api');
 
 const app = express();
@@ -272,7 +273,7 @@ app.get('/v1/models', async (req, res) => {
     const models = await ensureModels();
     setAccountHeaders(res, cachedModelsAccount);
     const list = models.map(m => ({
-      id: m.id,
+      id: MODEL_PREFIX + m.id,
       object: 'model',
       created: Math.floor(Date.now() / 1000),
       owned_by: m.vendor || 'workbuddy',
@@ -287,12 +288,13 @@ app.get('/v1/models', async (req, res) => {
 app.post('/v1/chat/completions', async (req, res) => {
   const stream = req.body.stream !== false;
   const models = await ensureModels();
-  const modelConfig = models.find(m => m.id === req.body.model);
+  const modelName = MODEL_PREFIX ? req.body.model.replace(new RegExp('^' + MODEL_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), '') : req.body.model;
+  const modelConfig = models.find(m => m.id === modelName);
   if (!modelConfig) {
     return res.status(400).json({ error: { message: `Model '${req.body.model}' not found` } });
   }
   const wbBody = {
-    model: req.body.model,
+    model: modelName,
     messages: req.body.messages,
     stream: true,
   };
@@ -333,7 +335,7 @@ app.post('/v1/chat/completions', async (req, res) => {
             id: chunk.id,
             object: 'chat.completion.chunk',
             created: chunk.created,
-            model: chunk.model,
+            model: MODEL_PREFIX + (chunk.model || ''),
             choices: chunk.choices.map(c => ({
               index: c.index,
               delta: c.delta,
@@ -371,7 +373,7 @@ app.post('/v1/chat/completions', async (req, res) => {
           id: resultId,
           object: 'chat.completion',
           created: resultCreated,
-          model: resultModel,
+          model: MODEL_PREFIX + resultModel,
           choices: [{
             index: 0,
             message: {
