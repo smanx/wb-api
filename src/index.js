@@ -285,6 +285,16 @@ app.get('/v1/models', async (req, res) => {
   }
 });
 
+function cleanDelta(delta) {
+  const cleaned = {};
+  if (delta.role) cleaned.role = delta.role;
+  if (delta.content) cleaned.content = delta.content;
+  if (delta.reasoning_content) cleaned.reasoning_content = delta.reasoning_content;
+  if (delta.function_call?.name) cleaned.function_call = delta.function_call;
+  if (delta.tool_calls?.length) cleaned.tool_calls = delta.tool_calls;
+  return cleaned;
+}
+
 app.post('/v1/chat/completions', async (req, res) => {
   const stream = req.body.stream !== false;
   const models = await ensureModels();
@@ -297,7 +307,13 @@ app.post('/v1/chat/completions', async (req, res) => {
     model: modelName,
     messages: req.body.messages,
     stream: true,
+    stream_options: { include_usage: true },
   };
+  // 从模型配置补充默认参数
+  if (modelConfig.temperature != null) wbBody.temperature = modelConfig.temperature;
+  if (modelConfig.maxOutputTokens) wbBody.max_tokens = modelConfig.maxOutputTokens;
+  if (modelConfig.reasoning?.effort) wbBody.reasoning_effort = modelConfig.reasoning.effort;
+  // 用户显式参数覆盖默认值
   if (req.body.max_tokens) wbBody.max_tokens = req.body.max_tokens;
   if (req.body.temperature !== undefined) wbBody.temperature = req.body.temperature;
 
@@ -321,6 +337,7 @@ app.post('/v1/chat/completions', async (req, res) => {
     try {
       if (stream) {
         let started = false;
+        let reasoningBuffer = '';
         await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
           if (!started) {
             setAccountHeaders(res, acct);
@@ -331,6 +348,25 @@ app.post('/v1/chat/completions', async (req, res) => {
             usedAcct = acct;
             started = true;
           }
+          const choice = chunk.choices?.[0];
+          const delta = choice?.delta;
+          const fr = choice?.finish_reason;
+          // 缓冲 reasoning_content 逐字 token，合并为一条发送
+          if (delta?.reasoning_content && !delta?.content) {
+            reasoningBuffer += delta.reasoning_content;
+            return;
+          }
+          // 遇到 content 或 finish_reason 时，先 flush 缓冲的 reasoning
+          if (reasoningBuffer) {
+            const flushChunk = {
+              id: chunk.id, object: 'chat.completion.chunk', created: chunk.created, model: MODEL_PREFIX + (chunk.model || ''),
+              choices: [{ index: choice?.index ?? 0, delta: { reasoning_content: reasoningBuffer }, finish_reason: null }],
+            };
+            res.write(`data: ${JSON.stringify(flushChunk)}\n\n`);
+            reasoningBuffer = '';
+          }
+          const cleanedDelta = cleanDelta(delta);
+          if (!Object.keys(cleanedDelta).length && !fr) return;
           const openaiChunk = {
             id: chunk.id,
             object: 'chat.completion.chunk',
@@ -338,7 +374,7 @@ app.post('/v1/chat/completions', async (req, res) => {
             model: MODEL_PREFIX + (chunk.model || ''),
             choices: chunk.choices.map(c => ({
               index: c.index,
-              delta: c.delta,
+              delta: cleanDelta(c.delta),
               finish_reason: c.finish_reason || null,
             })),
           };
@@ -388,9 +424,22 @@ app.post('/v1/chat/completions', async (req, res) => {
       return; // success
     } catch (err) {
       lastErr = err;
-      acct.status = 'error';
-      acct.error = err.message;
-      if (stream && res.headersSent) break; // can't retry after headers sent
+      // 400 = 请求参数问题（如缺少system prompt），不是账号问题，不标记error
+      if (err.message.includes('status 400')) {
+        const match = err.message.match(/:\s*(\{.*\})$/);
+        if (match) {
+          try {
+            const body = JSON.parse(match[1]);
+            if (body.msg === 'Parse message failed: 11101:invalid request') {
+              lastErr = new Error('请求被拒绝，某些账号需要 system prompt。请检查 messages 中是否包含 system 角色消息');
+            }
+          } catch {}
+        }
+      } else {
+        acct.status = 'error';
+        acct.error = err.message;
+      }
+      if (stream && res.headersSent) break;
       console.error(`[account #${acct.index}] error, trying next:`, err.message);
     }
   }
