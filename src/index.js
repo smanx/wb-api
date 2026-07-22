@@ -323,6 +323,13 @@ app.post('/v1/chat/completions', async (req, res) => {
   if (req.body.temperature !== undefined) wbBody.temperature = req.body.temperature;
   if (req.body.tools) wbBody.tools = req.body.tools;
   if (req.body.tool_choice) wbBody.tool_choice = req.body.tool_choice;
+  if (req.body.parallel_tool_calls !== undefined) wbBody.parallel_tool_calls = req.body.parallel_tool_calls;
+  if (req.body.response_format) wbBody.response_format = req.body.response_format;
+  if (req.body.stop) wbBody.stop = req.body.stop;
+  if (req.body.top_p !== undefined) wbBody.top_p = req.body.top_p;
+  if (req.body.frequency_penalty !== undefined) wbBody.frequency_penalty = req.body.frequency_penalty;
+  if (req.body.presence_penalty !== undefined) wbBody.presence_penalty = req.body.presence_penalty;
+  if (req.body.seed !== undefined) wbBody.seed = req.body.seed;
 
   let lastErr = null;
   let usedAcct = null;
@@ -396,11 +403,11 @@ app.post('/v1/chat/completions', async (req, res) => {
           throw new Error('Empty response');
         }
       } else {
-        let fullContent = '';
         let resultId = '';
         let resultModel = '';
         let resultCreated = 0;
         let usage = null;
+        const choiceStates = {};
 
         await chatCompletion(acct.accessToken, acct.userInfo.sub, wbBody, (chunk) => {
           if (chunk.id) resultId = chunk.id;
@@ -408,11 +415,34 @@ app.post('/v1/chat/completions', async (req, res) => {
           if (chunk.created) resultCreated = chunk.created;
           if (chunk.usage) usage = chunk.usage;
           for (const choice of chunk.choices || []) {
-            if (choice.delta?.content) fullContent += choice.delta.content;
+            const idx = choice.index ?? 0;
+            if (!choiceStates[idx]) {
+              choiceStates[idx] = { content: '', toolCalls: {}, finishReason: null };
+            }
+            const st = choiceStates[idx];
+            const d = choice.delta || {};
+            if (d.content) st.content += d.content;
+            if (choice.finish_reason) st.finishReason = choice.finish_reason;
+            if (d.tool_calls) {
+              for (const tc of d.tool_calls) {
+                const ti = tc.index ?? 0;
+                if (!st.toolCalls[ti]) st.toolCalls[ti] = { id: '', type: 'function', function: { name: '', arguments: '' } };
+                if (tc.id) st.toolCalls[ti].id = tc.id;
+                if (tc.type) st.toolCalls[ti].type = tc.type;
+                if (tc.function) {
+                  if (tc.function.name) st.toolCalls[ti].function.name += tc.function.name;
+                  if (tc.function.arguments) st.toolCalls[ti].function.arguments += tc.function.arguments;
+                }
+              }
+            }
           }
         });
 
         usedAcct = acct;
+        const cs = choiceStates[0] || { content: '', toolCalls: {} };
+        const msg = { role: 'assistant', content: cs.content || null };
+        const toolCalls = Object.values(cs.toolCalls).filter(tc => tc.id);
+        if (toolCalls.length) msg.tool_calls = toolCalls;
         res.json({
           id: resultId,
           object: 'chat.completion',
@@ -420,11 +450,8 @@ app.post('/v1/chat/completions', async (req, res) => {
           model: MODEL_PREFIX + resultModel,
           choices: [{
             index: 0,
-            message: {
-              role: 'assistant',
-              content: fullContent,
-            },
-            finish_reason: 'stop',
+            message: msg,
+            finish_reason: cs.finishReason || 'stop',
           }],
           usage: usage,
         });
