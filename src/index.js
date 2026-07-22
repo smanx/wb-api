@@ -155,8 +155,13 @@ async function rotateToken(idx) {
     scheduleRefresh(idx, data.expiresIn, data.refreshExpiresIn);
     console.log(`[account #${idx}] rotation success`);
   } catch (err) {
-    console.error(`[account #${idx}] rotation failed:`, err.message, '- re-login');
-    await loginAccount(idx);
+    console.error(`[account #${idx}] rotation failed:`, err.message, '- trying re-login');
+    try {
+      await loginAccount(idx);
+    } catch (loginErr) {
+      console.error(`[account #${idx}] re-login also failed, cookie may have expired:`, loginErr.message);
+      // Cookie expired — needs manual update
+    }
   }
 }
 
@@ -330,7 +335,8 @@ app.post('/v1/chat/completions', async (req, res) => {
         acct = accounts[e.idx];
         if (acct.status !== 'active') continue;
       } else {
-        throw e;
+        lastErr = e;
+        break;
       }
     }
 
