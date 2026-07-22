@@ -321,6 +321,8 @@ app.post('/v1/chat/completions', async (req, res) => {
   // 用户显式参数覆盖默认值
   if (req.body.max_tokens) wbBody.max_tokens = req.body.max_tokens;
   if (req.body.temperature !== undefined) wbBody.temperature = req.body.temperature;
+  if (req.body.tools) wbBody.tools = req.body.tools;
+  if (req.body.tool_choice) wbBody.tool_choice = req.body.tool_choice;
 
   let lastErr = null;
   let usedAcct = null;
